@@ -13,15 +13,18 @@ mod keystore;
 mod roles;
 mod web;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use ootle_rs::{Network, default_indexer_url, template_types::Amount};
 use tari_ootle_common_types::engine_types::published_template::PublishedTemplateAddress;
 
 use crate::{
-    issuer::{Action, DeployParams, Deployment, Issuer, TxSummary, parse_holder},
+    issuer::{Action, DeployParams, Deployment, Issuer, MAX_FREEZE_BATCH, TxSummary, parse_holder},
     roles::RoleConfig,
 };
 
@@ -103,9 +106,15 @@ enum Command {
     /// Pull a revealed amount out of an account into the issuer vault (compliance).
     Recall { from: String, amount: u64 },
     /// Freeze UTXOs by hex id (compliance).
-    Freeze { utxos: Vec<String> },
+    Freeze {
+        #[arg(required = true, num_args = 1..=MAX_FREEZE_BATCH)]
+        utxos: Vec<String>,
+    },
     /// Unfreeze UTXOs (compliance).
-    Unfreeze { utxos: Vec<String> },
+    Unfreeze {
+        #[arg(required = true, num_args = 1..=MAX_FREEZE_BATCH)]
+        utxos: Vec<String>,
+    },
     /// Serve the local web dashboard.
     Serve {
         #[arg(long, default_value_t = 7400)]
@@ -164,12 +173,18 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let key = keystore::open(&cli.key, &keystore::passphrase(false)?)?;
-    let deployment = Deployment::load(&cli.deployment);
-    let indexer = match (&cli.indexer, &deployment) {
-        (Some(url), _) => url.clone(),
-        (None, Ok(deployment)) => deployment.indexer_url.clone(),
-        (None, Err(_)) => default_indexer_url(key.network()).to_string(),
+    let key_network = key.network();
+    let deployment = if command_uses_deployment(&cli.command) {
+        Some(Deployment::load(&cli.deployment)?)
+    } else {
+        None
     };
+    let indexer = resolve_indexer_url(
+        cli.indexer.as_deref(),
+        &cli.command,
+        deployment.as_ref(),
+        key_network,
+    );
     let mut issuer = Issuer::connect(key, &indexer).await?;
 
     match cli.command {
@@ -183,7 +198,13 @@ async fn main() -> anyhow::Result<()> {
             println!("Template:    {template}");
         }
         Command::Deploy(args) => {
-            let rule = |holder: &Option<String>| holder.as_deref().map(parse_holder).transpose();
+            validate_deploy_args(&args, &cli.deployment)?;
+            let rule = |holder: &Option<String>| {
+                holder
+                    .as_deref()
+                    .map(|h| parse_holder(h, key_network))
+                    .transpose()
+            };
             let roles = RoleConfig {
                 governor: rule(&args.governor)?.unwrap_or_else(|| issuer.signer_rule()),
                 minter: rule(&args.minter)?,
@@ -203,18 +224,79 @@ async fn main() -> anyhow::Result<()> {
                     roles,
                 })
                 .await?;
-            deployment.save(&cli.deployment)?;
             print_tx("Deployed", &summary);
             println!("Component:   {}", deployment.component);
             println!("Resource:    {}", deployment.resource);
+            deployment.save(&cli.deployment)?;
             println!("Saved to     {}", cli.deployment.display());
         }
-        Command::Status => print_status(&issuer.status(&deployment?).await?),
-        Command::Serve { port } => web::serve(issuer, deployment?, port).await?,
+        Command::Status => {
+            let deployment = deployment.expect("loaded above");
+            print_status(&issuer.status(&deployment).await?);
+        }
+        Command::Serve { port } => {
+            let deployment = deployment.expect("loaded above");
+            web::serve(issuer, deployment, port).await?;
+        }
         command => {
-            let (label, summary) = issuer.execute(&deployment?, action(command)).await?;
+            let deployment = deployment.expect("loaded above");
+            let (label, summary) = issuer.execute(&deployment, action(command)).await?;
             print_tx(&label, &summary);
         }
+    }
+    Ok(())
+}
+
+fn command_uses_deployment(command: &Command) -> bool {
+    !matches!(
+        command,
+        Command::Key(_) | Command::Faucet | Command::Publish { .. } | Command::Deploy(_)
+    )
+}
+
+fn resolve_indexer_url(
+    cli_indexer: Option<&str>,
+    command: &Command,
+    deployment: Option<&Deployment>,
+    network: Network,
+) -> String {
+    if let Some(url) = cli_indexer {
+        return url.to_string();
+    }
+    if command_uses_deployment(command)
+        && let Some(deployment) = deployment
+    {
+        return deployment.indexer_url.clone();
+    }
+    default_indexer_url(network).to_string()
+}
+
+fn validate_deploy_args(args: &DeployArgs, deployment_path: &Path) -> anyhow::Result<()> {
+    if args.symbol.is_empty() || args.symbol.len() > 8 {
+        bail!(
+            "Token symbol must be 1 to 8 bytes (got {})",
+            args.symbol.len()
+        );
+    }
+    if let Some(max_supply) = args.max_supply
+        && args.initial_supply > max_supply
+    {
+        bail!(
+            "Initial supply ({}) exceeds max supply ({max_supply})",
+            args.initial_supply
+        );
+    }
+    if deployment_path.is_dir() {
+        bail!(
+            "Deployment path {} is a directory",
+            deployment_path.display()
+        );
+    }
+    if let Some(parent) = deployment_path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        bail!("Deployment directory {} does not exist", parent.display());
     }
     Ok(())
 }
@@ -287,5 +369,114 @@ fn print_status(status: &issuer::Status) {
             ""
         };
         println!("  {:<11} {}{mine}", role.role, role.rule);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ootle_rs::template_types::{ComponentAddress, ResourceAddress, TemplateAddress};
+
+    fn sample_deployment() -> Deployment {
+        Deployment {
+            indexer_url: "http://stale-deployment:18300".to_string(),
+            template: TemplateAddress::default(),
+            component: ComponentAddress::from_array([1u8; 32]),
+            resource: ResourceAddress::from_array([2u8; 32]),
+        }
+    }
+
+    fn sample_deploy_args() -> DeployArgs {
+        DeployArgs {
+            template: PublishedTemplateAddress::from_template_address(TemplateAddress::default()),
+            symbol: "STC".to_string(),
+            name: "Stable Coin Inc.".to_string(),
+            initial_supply: 1_000,
+            divisibility: 2,
+            max_supply: Some(2_000),
+            governor: None,
+            minter: None,
+            burner: None,
+            treasurer: None,
+            compliance: None,
+            pauser: None,
+        }
+    }
+
+    #[test]
+    fn it_uses_key_network_indexer_for_faucet_publish_and_deploy() {
+        let stale = sample_deployment();
+        let expected_esme = default_indexer_url(Network::Esmeralda).to_string();
+
+        assert_eq!(
+            resolve_indexer_url(None, &Command::Faucet, Some(&stale), Network::Esmeralda),
+            expected_esme
+        );
+        assert_eq!(
+            resolve_indexer_url(
+                None,
+                &Command::Publish {
+                    wasm: PathBuf::from("coin.wasm")
+                },
+                Some(&stale),
+                Network::Esmeralda
+            ),
+            expected_esme
+        );
+        assert_eq!(
+            resolve_indexer_url(
+                None,
+                &Command::Deploy(Box::new(sample_deploy_args())),
+                Some(&stale),
+                Network::Esmeralda
+            ),
+            expected_esme
+        );
+        assert_eq!(
+            resolve_indexer_url(None, &Command::Status, Some(&stale), Network::Esmeralda),
+            stale.indexer_url
+        );
+        assert_eq!(
+            resolve_indexer_url(
+                Some("http://explicit:9999"),
+                &Command::Faucet,
+                Some(&stale),
+                Network::Esmeralda
+            ),
+            "http://explicit:9999"
+        );
+    }
+
+    #[test]
+    fn it_validates_deploy_args_and_freeze_batch_cli_bounds() {
+        let valid_out = std::env::temp_dir().join("stablecoin-test-deployment.json");
+        assert!(validate_deploy_args(&sample_deploy_args(), &valid_out).is_ok());
+
+        let mut empty_symbol = sample_deploy_args();
+        empty_symbol.symbol.clear();
+        assert!(validate_deploy_args(&empty_symbol, &valid_out).is_err());
+
+        let mut long_symbol = sample_deploy_args();
+        long_symbol.symbol = "TOO_LONG9".to_string();
+        assert!(validate_deploy_args(&long_symbol, &valid_out).is_err());
+
+        let mut over_cap = sample_deploy_args();
+        over_cap.initial_supply = 3_000;
+        over_cap.max_supply = Some(2_000);
+        assert!(validate_deploy_args(&over_cap, &valid_out).is_err());
+
+        assert!(validate_deploy_args(&sample_deploy_args(), &std::env::temp_dir()).is_err());
+        assert!(
+            validate_deploy_args(
+                &sample_deploy_args(),
+                Path::new("/nonexistent-stablecoin-dir-xyz/deployment.json")
+            )
+            .is_err()
+        );
+
+        assert!(Cli::try_parse_from(["stablecoin", "freeze"]).is_err());
+        let mut fifty_one = vec!["stablecoin".to_string(), "freeze".to_string()];
+        fifty_one.extend((0..=50u8).map(|i| hex::encode([i; 32])));
+        assert!(Cli::try_parse_from(fifty_one).is_err());
     }
 }

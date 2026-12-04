@@ -92,16 +92,16 @@
 
     <section>
       <h2>Supply and treasury</h2>
-      <form data-action="mint"><label>Mint</label><input name="amount" type="number" min="1" placeholder="amount" required><button>Mint</button></form>
-      <form data-action="burn"><label>Burn</label><input name="amount" type="number" min="1" placeholder="amount" required><button>Burn</button></form>
-      <form data-action="send"><label>Send</label><input name="to" placeholder="otl_… address" required><input name="amount" type="number" min="1" placeholder="amount" required><button>Send</button></form>
-      <form data-action="set_max_supply"><label>Max supply</label><input name="max_supply" type="number" min="1" placeholder="empty removes the cap"><button>Set</button></form>
+      <form data-action="mint"><label>Mint</label><input name="amount" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="amount" required><button>Mint</button></form>
+      <form data-action="burn"><label>Burn</label><input name="amount" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="amount" required><button>Burn</button></form>
+      <form data-action="send"><label>Send</label><input name="to" placeholder="otl_… address" required><input name="amount" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="amount" required><button>Send</button></form>
+      <form data-action="set_max_supply"><label>Max supply</label><input name="max_supply" inputmode="numeric" pattern="[0-9]+" placeholder="empty removes the cap"><button>Set</button></form>
     </section>
 
     <section>
       <h2>Compliance</h2>
       <form data-action="pause"><label>Pause</label><button>Pause</button><button class="plain" data-action="unpause" type="button">Unpause</button></form>
-      <form data-action="recall"><label>Recall</label><input name="from" placeholder="otl_… address" required><input name="amount" type="number" min="1" placeholder="amount" required><button>Recall</button></form>
+      <form data-action="recall"><label>Recall</label><input name="from" placeholder="otl_… address" required><input name="amount" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="amount" required><button>Recall</button></form>
       <form data-action="freeze"><label>Freeze</label><textarea name="utxos" placeholder="UTXO ids (hex), one per line" required></textarea><button>Freeze</button><button class="plain" data-action="unfreeze" type="button">Unfreeze</button></form>
     </section>
 
@@ -123,7 +123,7 @@
 const token = new URLSearchParams(location.search).get("token") || "";
 const $ = (id) => document.getElementById(id);
 let statusError = null;
-const fmt = (value) => value == null ? null : Number(value).toLocaleString("en-US");
+const fmt = (value) => value == null ? null : BigInt(value).toLocaleString("en-US");
 
 async function api(path, body) {
   const response = await fetch(path, {
@@ -194,7 +194,7 @@ function payload(form, action) {
   for (const field of form.querySelectorAll("input, select, textarea")) {
     const value = field.value.trim();
     if (field.name === "utxos") data.utxos = value.split(/\s+/).filter(Boolean);
-    else if (field.type === "number") data[field.name] = value === "" ? null : Number(value);
+    else if (field.name === "max_supply") data.max_supply = value === "" ? null : value;
     else data[field.name] = value;
   }
   return data;
