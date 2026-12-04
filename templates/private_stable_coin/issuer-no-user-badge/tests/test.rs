@@ -1422,6 +1422,224 @@ fn it_emits_an_event_named_after_the_method() {
     assert!(pause.payload().get("tx_signer").is_none());
 }
 
+#[test]
+fn it_rejects_zero_public_key_in_role_rules() {
+    let mut inst_test = TemplateTest::my_crate();
+    let (_, inst_proof, inst_key) = inst_test.create_funded_account();
+    let zero_key = tari_template_lib::types::crypto::RistrettoPublicKeyBytes::zero();
+    let valid_pk = RistrettoPublicKey::from_secret_key(&inst_key).to_byte_type();
+
+    for bad_governor in [
+        rule!(public_key(zero_key)),
+        rule!(m_of_n(2, public_key(valid_pk), public_key(zero_key))),
+    ] {
+        let reason = inst_test.execute_expect_failure(
+            instantiate_transaction(&inst_test, &inst_key, governed_by(bad_governor)),
+            vec![inst_proof.clone()],
+        );
+        assert_reject_reason(&reason, "may only name signer keys");
+    }
+
+    let TestSetup {
+        mut test,
+        stable_coin_component,
+        admin_proof,
+        admin_key,
+        ..
+    } = setup();
+    let admin_pk = RistrettoPublicKey::from_secret_key(&admin_key).to_byte_type();
+    for bad_rule in [
+        rule!(public_key(zero_key)),
+        rule!(m_of_n(2, public_key(admin_pk), public_key(zero_key))),
+    ] {
+        for (method, call_args) in [
+            ("set_role", args![Role::Minter, bad_rule.clone()]),
+            ("propose_governor", args![bad_rule]),
+        ] {
+            let reason = test.execute_expect_failure(
+                call!(test, stable_coin_component, method, call_args, &admin_key),
+                vec![admin_proof.clone()],
+            );
+            assert_reject_reason(&reason, "may only name signer keys");
+        }
+    }
+}
+
+#[test]
+fn it_executes_initialize_manifest() {
+    use std::collections::HashMap;
+    use tari_transaction_manifest::{ManifestValue, parse_manifest};
+
+    let mut test = TemplateTest::my_crate();
+    let (_, admin_proof, admin_key) = test.create_funded_account();
+    let template = test.get_template_address("TariStableCoin");
+    let view_key = RistrettoPublicKey::from_secret_key(&admin_key).to_byte_type();
+    let roles = governed_by(signer_rule(&admin_key));
+
+    let mut globals = HashMap::new();
+    globals.insert(
+        "view_key".to_string(),
+        ManifestValue::Value(minicbor::decode(&minicbor::to_vec(view_key).unwrap()).unwrap()),
+    );
+    globals.insert(
+        "roles".to_string(),
+        ManifestValue::Value(minicbor::decode(&minicbor::to_vec(&roles).unwrap()).unwrap()),
+    );
+    let mut templates = HashMap::new();
+    templates.insert("StableCoin".to_string(), template);
+
+    let parsed = parse_manifest(
+        include_str!("../manifests/initialize.rs"),
+        globals,
+        templates,
+        HashMap::new(),
+    )
+    .expect("initialize.rs manifest must parse");
+
+    let tx = test
+        .transaction()
+        .with_instructions(parsed.instructions)
+        .build_and_seal(&admin_key);
+    let result = test.execute_expect_success(tx, vec![admin_proof]);
+
+    let component = result
+        .finalize
+        .result
+        .any_accept()
+        .unwrap()
+        .up_iter()
+        .find(|(id, s)| {
+            id.is_component()
+                && *s.substate_value().component().unwrap().template_address() == template
+        })
+        .map(|(id, _)| id.as_component_address().unwrap())
+        .expect("manifest must instantiate TariStableCoin component");
+
+    let indexed = test
+        .read_only_state_store()
+        .inspect_component(component)
+        .unwrap();
+    let token_vault: tari_template_lib::types::VaultId = indexed
+        .get_value("$.1")
+        .unwrap()
+        .expect("token_vault not found");
+    let vault = test
+        .read_only_state_store()
+        .get_vault(&token_vault)
+        .unwrap();
+    let resource = test
+        .read_only_state_store()
+        .get_resource(vault.resource_address())
+        .unwrap();
+
+    assert_eq!(
+        resource.total_supply().unwrap(),
+        Amount::from(100_000_000_000_000_000_000_000_000u128)
+    );
+    assert_eq!(
+        resource.metadata().get_str("provider_name"),
+        Some("StableCoin Inc.")
+    );
+}
+
+#[test]
+fn it_parses_issuer_minimal_initialize_and_executes_fund_manifest() {
+    use std::collections::HashMap;
+    use tari_template_test_tooling::transaction::Instruction;
+    use tari_transaction_manifest::{ManifestValue, parse_manifest};
+
+    let TestSetup {
+        mut test,
+        stable_coin_component,
+        admin_proof,
+        admin_key,
+        token_resource,
+        ..
+    } = setup();
+    let template = test.get_template_address("TariStableCoin");
+    let view_key = RistrettoPublicKey::from_secret_key(&admin_key).to_byte_type();
+    let roles = governed_by(signer_rule(&admin_key));
+
+    let mut init_globals = HashMap::new();
+    init_globals.insert(
+        "view_key".to_string(),
+        ManifestValue::Value(minicbor::decode(&minicbor::to_vec(view_key).unwrap()).unwrap()),
+    );
+    init_globals.insert(
+        "roles".to_string(),
+        ManifestValue::Value(minicbor::decode(&minicbor::to_vec(&roles).unwrap()).unwrap()),
+    );
+    let mut init_templates = HashMap::new();
+    init_templates.insert("StableCoin".to_string(), template);
+
+    let init_parsed = parse_manifest(
+        include_str!("../../issuer-minimal/manifests/initialize.rs"),
+        init_globals,
+        init_templates,
+        HashMap::new(),
+    )
+    .expect("issuer-minimal initialize.rs manifest must parse");
+
+    let call_args = init_parsed
+        .instructions
+        .iter()
+        .find_map(|ins| match ins {
+            Instruction::CallFunction { function, args, .. } if &**function == "instantiate" => {
+                Some(args)
+            }
+            _ => None,
+        })
+        .expect("initialize.rs must emit CallFunction instantiate");
+    let supply_bytes = call_args
+        .get(1)
+        .and_then(|a| a.as_literal_bytes())
+        .expect("initial_token_supply must be a literal");
+    let decoded_supply: Amount =
+        minicbor::decode(supply_bytes).expect("supply must decode as Amount");
+    assert_eq!(
+        decoded_supply,
+        Amount::from(100_000_000_000_000_000_000_000_000u128)
+    );
+    let meta_bytes = call_args
+        .get(3)
+        .and_then(|a| a.as_literal_bytes())
+        .expect("metadata must be a literal");
+    let decoded_meta: Metadata =
+        minicbor::decode(meta_bytes).expect("metadata must decode as Metadata");
+    assert_eq!(
+        decoded_meta.get_str("provider_name"),
+        Some("StableCoin Inc.")
+    );
+
+    let (alice_account, _, _) = test.create_empty_account();
+    let mut fund_globals = HashMap::new();
+    fund_globals.insert("account".to_string(), alice_account.into());
+    fund_globals.insert("sc".to_string(), stable_coin_component.into());
+
+    let fund_parsed = parse_manifest(
+        include_str!("../../issuer-minimal/manifests/fund.rs"),
+        fund_globals,
+        HashMap::new(),
+        HashMap::new(),
+    )
+    .expect("fund.rs manifest must parse without unused StableCoin template import");
+
+    let fund_tx = test
+        .transaction()
+        .with_instructions(fund_parsed.instructions)
+        .build_and_seal(&admin_key);
+    test.execute_expect_success(fund_tx, vec![admin_proof]);
+
+    let alice_vaults = test
+        .read_only_state_store()
+        .get_vaults_for_account(alice_account)
+        .unwrap();
+    assert_eq!(
+        alice_vaults.get(&token_resource).unwrap().balance(),
+        Amount::from(1_000_000_000u64)
+    );
+}
+
 struct TestSetup {
     test: TemplateTest,
     stable_coin_component: ComponentAddress,

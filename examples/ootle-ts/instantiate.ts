@@ -19,6 +19,7 @@ import {
   publicKeyLiteral,
   requirement,
   resolveMaxEpoch,
+  resolveTransaction,
   sealTransaction,
   signTransaction,
   stringLiteral,
@@ -117,17 +118,28 @@ export async function setGovernor(deployer: Deployer, coin: ComponentAddress, go
   return submit(deployer, builder.buildUnsignedTransaction());
 }
 
+function randomNonce(): bigint {
+  const buf = new BigUint64Array(1);
+  (globalThis as unknown as { crypto: { getRandomValues(array: BigUint64Array): void } }).crypto.getRandomValues(buf);
+  return buf[0] || 1n;
+}
+
 async function newBuilder({ provider, network, account }: Deployer): Promise<TransactionBuilder> {
   const vaults = await getVaultIdsForAccount(provider, account);
-  return new TransactionBuilder(network, await resolveMaxEpoch(provider))
-    .withInputs([{ substate_id: account, version: null }, ...vaults.map((v) => ({ substate_id: v, version: null }))])
-    .feeTransactionPayFromComponent(account, MAX_FEE);
+  return (
+    new TransactionBuilder(network, await resolveMaxEpoch(provider))
+      // Without a random nonce, repeating a command builds the same transaction id and returns the first receipt.
+      .withNonce(randomNonce())
+      .withInputs([{ substate_id: account, version: null }, ...vaults.map((v) => ({ substate_id: v, version: null }))])
+      .feeTransactionPayFromComponent(account, MAX_FEE)
+  );
 }
 
 async function submit({ provider, signer }: Deployer, unsigned: UnsignedTransactionV1) {
-  const signed = await signTransaction([signer], unsigned);
+  const resolved = await resolveTransaction(provider, unsigned);
+  const signed = await signTransaction([signer], resolved);
   const { transaction_id } = await provider.submitTransaction(sealTransaction(signed));
-  const pending = await provider.watchTransactionSSE(transaction_id);
+  const pending = provider.watchTransactionSSE(transaction_id);
   await pending.watch();
   return pending.getReceipt();
 }
