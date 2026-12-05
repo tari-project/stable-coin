@@ -178,8 +178,8 @@ cargo test
 
 ## Manifests
 
-- [`manifests/create_user_and_transfer.rs`](manifests/create_user_and_transfer.rs) — registers a new user (minting
-  their badge) and transfers them funds in one transaction.
+- [`manifests/create_user_and_transfer.rs`](manifests/create_user_and_transfer.rs) — creates (or resolves) an account
+  for `user`, registers them under `user_id` (minting their badge), and transfers them funds in one transaction.
 
 ## Integrating
 
