@@ -167,6 +167,51 @@ pub fn assert_valid_role_rule(role: Role, rule: &AccessRule) {
 fn is_signer_key(requirement: &RuleRequirement) -> bool {
     matches!(
         requirement,
-        RuleRequirement::NonFungibleAddress(badge) if badge.resource_address().is_public_key_resource()
+        RuleRequirement::NonFungibleAddress(badge)
+            if badge.to_public_key().is_some_and(|pk| !pk.is_zero())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+    use super::*;
+    use alloc::vec::Vec;
+    use tari_template_lib::types::constants::PUBLIC_IDENTITY_RESOURCE_ADDRESS;
+
+    #[test]
+    #[should_panic(expected = "A role rule may only name signer keys")]
+    fn rejects_non_public_key_u64_id_on_identity_resource() {
+        let fake_signer =
+            NonFungibleAddress::new(PUBLIC_IDENTITY_RESOURCE_ADDRESS, NonFungibleId::from_u64(0));
+        assert_valid_role_rule(Role::Governor, &rule!(non_fungible(fake_signer)));
+    }
+
+    #[test]
+    #[should_panic(expected = "A role rule may only name signer keys")]
+    fn rejects_non_public_key_string_id_on_identity_resource() {
+        let fake_signer = NonFungibleAddress::new(
+            PUBLIC_IDENTITY_RESOURCE_ADDRESS,
+            NonFungibleId::from_string("governor"),
+        );
+        assert_valid_role_rule(Role::Minter, &rule!(non_fungible(fake_signer)));
+    }
+
+    #[test]
+    #[should_panic(expected = "A role rule may only name signer keys")]
+    fn rejects_zero_public_key_in_role_rule() {
+        let zero = RistrettoPublicKeyBytes::zero();
+        assert_valid_role_rule(Role::Governor, &rule!(public_key(zero)));
+    }
+
+    #[test]
+    #[should_panic(expected = "A role rule may only name signer keys")]
+    fn rejects_nested_zero_public_key_in_threshold_rule() {
+        let valid = RistrettoPublicKeyBytes::from([1u8; 32]);
+        let zero = RistrettoPublicKeyBytes::zero();
+        assert_valid_role_rule(
+            Role::Governor,
+            &rule!(m_of_n(2, public_key(valid), public_key(zero))),
+        );
+    }
 }

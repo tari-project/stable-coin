@@ -1,6 +1,6 @@
 use StableCoin;
 
-pub fn main() {
+fn main() {
     let addr = new_component_addr!();
     // The issuer's public view key. It reveals every amount of the coin, lets the burner burn any UTXO, and
     // can never be rotated: generate it for this coin and keep its secret offline.
@@ -10,10 +10,10 @@ pub fn main() {
     let roles = var!["roles"];
     StableCoin::instantiate(
         addr,
-        "100000000000000000000000000",
+        amount!(100000000000000000000000000),
         "STC",
-        Metadata("provider_name=StableCoin Inc."),
-        8,
+        metadata!("provider_name=StableCoin Inc."),
+        8u8,
         view_key,
         // Config: None leaves supply uncapped
         None,

@@ -2848,6 +2848,7 @@ dependencies = [
  "tari_ootle_template_build",
  "tari_template_lib",
  "tari_template_test_tooling",
+ "tari_transaction_manifest",
 ]
 
 [[package]]
