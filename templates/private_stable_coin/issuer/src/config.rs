@@ -4,7 +4,7 @@
 use core::fmt;
 use tari_template_lib::types::Amount;
 
-#[derive(Clone, minicbor::Encode, minicbor::Decode, minicbor::CborLen)]
+#[derive(Debug, Clone, PartialEq, Eq, minicbor::Encode, minicbor::Decode, minicbor::CborLen)]
 pub struct StableCoinConfig {
     #[n(0)]
     pub transfer_fee: FeeSpec,
@@ -28,7 +28,7 @@ impl Default for StableCoinConfig {
     }
 }
 
-#[derive(Clone, minicbor::Encode, minicbor::Decode, minicbor::CborLen)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, minicbor::Encode, minicbor::CborLen)]
 pub enum FeeSpec {
     #[n(0)]
     Fixed(#[n(0)] Amount),
@@ -36,11 +36,41 @@ pub enum FeeSpec {
     Percentage(#[n(0)] u8),
 }
 
+#[derive(minicbor::Decode)]
+enum RawFeeSpec {
+    #[n(0)]
+    Fixed(#[n(0)] Amount),
+    #[n(1)]
+    Percentage(#[n(0)] u8),
+}
+
+impl<'b, C> minicbor::Decode<'b, C> for FeeSpec {
+    fn decode(d: &mut minicbor::Decoder<'b>, ctx: &mut C) -> Result<Self, minicbor::decode::Error> {
+        match RawFeeSpec::decode(d, ctx)? {
+            RawFeeSpec::Fixed(fee) => Ok(Self::Fixed(fee)),
+            RawFeeSpec::Percentage(percentage) => {
+                if percentage > 100 {
+                    return Err(minicbor::decode::Error::message(
+                        "Percentage fee must be between 0 and 100",
+                    ));
+                }
+                Ok(Self::Percentage(percentage))
+            }
+        }
+    }
+}
+
 impl FeeSpec {
     pub fn calculate_fee(&self, amount: Amount) -> Amount {
         match self {
             Self::Fixed(fee) => *fee,
-            Self::Percentage(percentage) => perc_rounded(amount, *percentage),
+            Self::Percentage(percentage) => {
+                assert!(
+                    *percentage <= 100,
+                    "Percentage fee must be between 0 and 100"
+                );
+                perc_rounded(amount, *percentage)
+            }
         }
     }
 }
@@ -55,17 +85,24 @@ impl fmt::Display for FeeSpec {
 }
 
 fn perc_rounded<A: Into<Amount>>(v: A, percentage: u8) -> Amount {
+    assert!(
+        percentage <= 100,
+        "Percentage fee must be between 0 and 100"
+    );
     let v = v.into();
     let p = Amount::from(percentage);
 
-    // Compute `v * p / 100` rounding half up, working directly with the integer
-    // quotient and remainder. The previous version scaled by 1000 first
-    // (`v * 1000 * p`), which overflows `Amount` for large supplies.
-    let scaled = v * p;
-    let whole = scaled / Amount::ONE_HUNDRED;
-    let remainder = scaled - (whole * Amount::ONE_HUNDRED);
+    // Split `v = 100 * whole_hundreds + sub_hundred` (`sub_hundred < 100`) so `v * p`
+    // never overflows `Amount` (`u128::MAX`) before dividing by 100.
+    let whole_hundreds = v / Amount::ONE_HUNDRED;
+    let sub_hundred = v - (whole_hundreds * Amount::ONE_HUNDRED);
 
-    // If the fractional part is >= 0.5 (remainder >= 50), round up.
+    let sub_scaled = sub_hundred * p;
+    let extra_whole = sub_scaled / Amount::ONE_HUNDRED;
+    let remainder = sub_scaled - (extra_whole * Amount::ONE_HUNDRED);
+    let whole = (whole_hundreds * p) + extra_whole;
+
+    // If the fractional part is >= 0.5 (remainder >= 50), round half up.
     if remainder >= 50 {
         whole + Amount::ONE
     } else {
@@ -86,5 +123,17 @@ mod tests {
         assert_eq!(perc_rounded(130u64, 5), 7);
         assert_eq!(perc_rounded(120u64, 10), 12);
         assert_eq!(perc_rounded(1234560000000u64, 11), 135801600000u64);
+        assert_eq!(perc_rounded(Amount::MAX, 0), Amount::ZERO);
+        assert_eq!(perc_rounded(Amount::MAX, 100), Amount::MAX);
+        assert_eq!(
+            perc_rounded(Amount::MAX, 50),
+            (Amount::MAX / 2u64) + Amount::ONE
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Percentage fee must be between 0 and 100")]
+    fn test_perc_rejects_above_100() {
+        let _ = FeeSpec::Percentage(101).calculate_fee(Amount::from(100u64));
     }
 }

@@ -178,8 +178,8 @@ cargo test
 
 - [`manifests/initialize.rs`](manifests/initialize.rs) — instantiates the component (initial supply, symbol,
   metadata, divisibility, wrapped-token flag) with the view key and `RoleConfig` passed in as variables.
-- [`manifests/create_user_and_transfer.rs`](manifests/create_user_and_transfer.rs) — registers a new user (minting
-  their badge) and transfers them funds in one transaction.
+- [`manifests/create_user_and_transfer.rs`](manifests/create_user_and_transfer.rs) — creates (or resolves) an account
+  for `user`, registers them under `user_id` (minting their badge), and transfers them funds in one transaction.
 
 ## Integrating
 
