@@ -72,8 +72,9 @@ mod template {
         ("pause", Role::Pauser),
     ];
 
-    /// The most UTXOs `freeze_utxos` and `unfreeze_utxos` take in one call.
-    const MAX_FREEZE_BATCH: usize = 100;
+    /// The most UTXOs `freeze_utxos` and `unfreeze_utxos` take in one call. The event lists every UTXO id, and the
+    /// engine caps an event at 2 KiB, which 56 ids fill.
+    const MAX_FREEZE_BATCH: usize = 50;
 
     pub struct TariStableCoin {
         config: StableCoinConfig,
@@ -153,12 +154,17 @@ mod template {
 
             // Create wrapped token resource (no initial supply - minted on demand)
             let wrapped_token = if enable_wrapped_token {
+                assert!(
+                    token_symbol.as_ref().len() <= 7,
+                    "Wrapped token symbol exceeds 8 bytes"
+                );
                 let wrapped_resource = ResourceBuilder::public_fungible()
                     .with_metadata(token_metadata)
                     .with_token_symbol(format!("w{token_symbol}"))
                     // Access rules
                     .mintable(require_component.clone(), LOCKED)
                     .burnable(require_component, LOCKED)
+                    .with_divisibility(divisibility)
                     .with_owner_rule(OwnerRule::None)
                     .build();
 
