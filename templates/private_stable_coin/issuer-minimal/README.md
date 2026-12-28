@@ -47,8 +47,8 @@ issuer involvement and no registration (see the `it_allows_anyone_to_hold_and_tr
 | `set_governor(rule)` | Governor | Hands the coin to a new governor, immediately. Rejects `allow_all` and `deny_all`. |
 
 Every method emits an event named after the method (`TariStableCoin.<method>`); amounts are under the `amount` key
-(for `burn_utxo`, the proven value of the burnt UTXO) and config changes carry `prev` and `new`. `set_roles` emits one event per role, with `role` and its new `rule`
-(none if the role goes back to the governor); `set_governor` carries the `new` rule. Events do not name the signer: the transaction records who signed it, and
+(for `burn_utxo`, the proven value of the burnt UTXO) and config changes carry `prev` and `new`. The `set_roles` and `set_governor`
+events carry no payload: read the new rules from the component. Events do not name the signer: the transaction records who signed it, and
 the privileged methods do not depend on the transaction having a main signer.
 
 ### Roles

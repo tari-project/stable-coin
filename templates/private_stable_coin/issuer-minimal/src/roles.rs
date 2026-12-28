@@ -30,19 +30,6 @@ impl Role {
         Role::Pauser,
     ];
 
-    /// The role's name in events.
-    // The tests include this file as a module and never call this.
-    #[allow(dead_code)]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Role::Minter => "minter",
-            Role::Burner => "burner",
-            Role::Treasurer => "treasurer",
-            Role::Compliance => "compliance",
-            Role::Pauser => "pauser",
-        }
-    }
-
     /// The component methods the role may call. Every other method is reserved for the governor.
     pub const fn methods(self) -> &'static [&'static str] {
         match self {

@@ -16,6 +16,7 @@ use tari_template_lib::types::{
 use tari_template_test_tooling::TemplateTest;
 use tari_template_test_tooling::crypto::{PublicKey, RistrettoPublicKey, RistrettoSecretKey};
 use tari_template_test_tooling::engine_types::crypto::ElgamalVerifiableBalance;
+use tari_template_test_tooling::engine_types::events::Event;
 use tari_template_test_tooling::support::assert_error::assert_reject_reason;
 use tari_template_test_tooling::support::stealth::{self, NO_INPUTS};
 use tari_template_test_tooling::transaction::{Transaction, args};
@@ -809,33 +810,10 @@ fn it_routes_rule_changes_through_the_template_when_template_managed() {
         assert_reject_reason(&reason, "Access Denied");
     }
 
-    // Each role is reported, with its new rule or none
+    // One event, with no payload
     let result =
         test.execute_expect_success(set_roles(&test, &admin_key), vec![admin_proof.clone()]);
-    let reported: Vec<(String, Option<AccessRule>)> = result
-        .finalize
-        .events
-        .iter()
-        .filter(|e| e.topic() == "TariStableCoin.set_roles")
-        .map(|e| {
-            (
-                e.payload().get("role").unwrap().decode().unwrap(),
-                e.payload().get("rule").unwrap().decode().unwrap(),
-            )
-        })
-        .collect();
-    let expected = [
-        ("minter", roles.minter.clone()),
-        ("burner", None),
-        ("treasurer", None),
-        ("compliance", None),
-        ("pauser", None),
-    ];
-    assert_eq!(reported.len(), expected.len());
-    for ((role, rule), (expected_role, expected_rule)) in reported.iter().zip(&expected) {
-        assert_eq!(role, expected_role);
-        assert_eq!(rule, expected_rule);
-    }
+    assert_one_empty_event(&result.finalize.events, "TariStableCoin.set_roles");
     test.execute_expect_success(
         call!(
             test,
@@ -849,14 +827,7 @@ fn it_routes_rule_changes_through_the_template_when_template_managed() {
 
     let result =
         test.execute_expect_success(set_governor(&test, &admin_key), vec![admin_proof.clone()]);
-    let event = result
-        .finalize
-        .events
-        .iter()
-        .find(|e| e.topic() == "TariStableCoin.set_governor")
-        .expect("no set_governor event");
-    let new: AccessRule = event.payload().get("new").unwrap().decode().unwrap();
-    assert_eq!(new, signer_rule(&governor_key));
+    assert_one_empty_event(&result.finalize.events, "TariStableCoin.set_governor");
 
     // The old governor no longer governs; the new one does
     let reason = test.execute_expect_failure(set_roles(&test, &admin_key), vec![admin_proof]);
@@ -923,6 +894,16 @@ struct TestSetup {
     admin_proof: NonFungibleAddress,
     admin_key: RistrettoSecretKey,
     token_resource: ResourceAddress,
+}
+
+/// Asserts that exactly one event has `topic` and that it carries no payload.
+fn assert_one_empty_event(events: &[Event], topic: &str) {
+    let matching: Vec<_> = events.iter().filter(|e| e.topic() == topic).collect();
+    assert_eq!(matching.len(), 1, "expected one {topic} event");
+    assert!(
+        matching[0].payload().is_empty(),
+        "{topic} carries a payload"
+    );
 }
 
 fn signer_rule(key: &RistrettoSecretKey) -> AccessRule {

@@ -60,7 +60,7 @@ existing manifests and event consumers need updating.
 - **`issuer-minimal`: rule changes through the template.**
   ([#53](https://github.com/tari-project/stable-coin/pull/53)) `set_roles(roles)` and `set_governor(rule)`
   let the governor replace the roles and hand over from the template. Both reject the rules `instantiate`
-  rejects and emit an event. With `StableCoinConfig.template_managed_rules` set at instantiation, the
+  rejects and emit an event with no payload. With `StableCoinConfig.template_managed_rules` set at instantiation, the
   component is created with `RulesUpdater::TemplateManaged` and the `SetComponentAccessRules` and
   `SetComponentOwnerRule` instructions are rejected, so every change is checked and emits an event. The flag
   is off by default and cannot be changed later.

@@ -47,7 +47,7 @@ mod template {
 
     use super::*;
     use crate::config::StableCoinConfig;
-    use crate::roles::{Role, RoleConfig, Roles, assert_valid_governor};
+    use crate::roles::{RoleConfig, Roles, assert_valid_governor};
 
     /// The most UTXOs `freeze_utxos` and `unfreeze_utxos` take in one call. The event lists every UTXO id, and the
     /// engine caps an event at 2 KiB, which 56 ids fill.
@@ -205,23 +205,18 @@ mod template {
         }
 
         /// Replaces who holds each role. This replaces every role at once: a role left unset goes back to the
-        /// governor. Emits one event per role.
+        /// governor. The event carries no payload: read the new rules from the component.
         pub fn set_roles(&mut self, roles: Roles) {
             roles.assert_valid();
-            for role in Role::ALL {
-                emit_event(
-                    "set_roles",
-                    metadata!("role" => role.name(), "rule" => roles.get(role)),
-                );
-            }
+            emit_event("set_roles", Metadata::new());
             ComponentManager::current().set_access_rules(roles.access_rules());
         }
 
         /// Hands the coin to a new governor. This takes effect immediately and nothing checks that anyone holds the
-        /// new rule.
+        /// new rule. The event carries no payload: read the new rule from the component.
         pub fn set_governor(&mut self, governor: AccessRule) {
             assert_valid_governor(&governor);
-            emit_event("set_governor", metadata!("new" => &governor));
+            emit_event("set_governor", Metadata::new());
             ComponentManager::current().set_owner_rule(SubstateOwnerRule::ByAccessRule(governor));
         }
 
