@@ -773,7 +773,7 @@ fn it_caps_freeze_batches() {
         admin_key,
         ..
     } = setup();
-    let utxos: Vec<UtxoId> = (0..=100u8).map(|i| UtxoId::from_array([i; 32])).collect();
+    let utxos: Vec<UtxoId> = (0..=50u8).map(|i| UtxoId::from_array([i; 32])).collect();
 
     for method in ["freeze_utxos", "unfreeze_utxos"] {
         let reason = test.execute_expect_failure(
